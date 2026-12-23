@@ -1,0 +1,9 @@
+{
+  "id": "paste-image-ocr",
+  "name": "Paste Image OCR",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Right-click in a note to paste the text from a copied image or screenshot. Runs offline.",
+  "author": "Josh",
+  "isDesktopOnly": true
+}
