@@ -1,6 +1,6 @@
 {
   "name": "paste-image-ocr",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Obsidian plugin: paste the text of a clipboard image using offline OCR",
   "scripts": {

@@ -4,7 +4,9 @@ Obsidian desktop plugin. Copy a picture or take a screenshot, right-click in a
 note and choose **Paste Image OCR** to insert the text in the image as plain text.
 
 The OCR engine (Tesseract) and its English data are built into `main.js`, so it
-works offline and images never leave the computer.
+works offline and images never leave the computer. They are Brotli compressed
+to keep `main.js` under Obsidian Sync Standard's 5 MB file limit; the build
+fails if it goes over.
 
 ## Install with BRAT
 

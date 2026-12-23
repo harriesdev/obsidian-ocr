@@ -1,34 +1,73 @@
 import { createWorker, OEM, PSM, type Worker as OcrWorker } from "tesseract.js";
+import { brotliDecompressSync } from "zlib";
 import workerSource from "embedded:worker";
 import coreSource from "embedded:core";
-import engData from "embedded:eng";
+import wasmSource from "embedded:wasm";
+import engSource from "embedded:eng";
 
 /** Tesseract reads small screen text far better when it is enlarged. */
 const UPSCALE = 3;
 const MAX_PIXELS = 24_000_000;
+const STARTUP_TIMEOUT = 60_000;
+
+function blobUrl(base64: string, type: string, append = ""): string {
+  const parts: BlobPart[] = [brotliDecompressSync(Buffer.from(base64, "base64")), append];
+  return URL.createObjectURL(new Blob(parts, { type }));
+}
 
 async function startWorker(): Promise<OcrWorker> {
-  const script = { type: "text/javascript" };
+  const wasm = blobUrl(wasmSource, "application/wasm");
+  // Hand the engine our .wasm file. Obsidian's workers can use Node, so the
+  // engine would otherwise try to read the file from disk next to itself.
+  const coreWrapper = `
+;(() => {
+  const factory = self.TesseractCore;
+  const instantiateWasm = (imports, done) => {
+    fetch(${JSON.stringify(wasm)})
+      .then((response) => response.arrayBuffer())
+      .then((bytes) => WebAssembly.instantiate(bytes, imports))
+      .then(({ instance, module }) => done(instance, module), (error) => {
+        // Reported to the page through the worker's error event.
+        setTimeout(() => { throw error; });
+      });
+    return {};
+  };
+  self.TesseractCore = (options = {}) => factory({ ...options, instantiateWasm });
+})();`;
   const urls = [
-    URL.createObjectURL(new Blob([workerSource], script)),
-    URL.createObjectURL(new Blob([coreSource], script)),
-    URL.createObjectURL(new Blob([engData])),
+    wasm,
+    blobUrl(workerSource, "text/javascript"),
+    blobUrl(coreSource, "text/javascript", coreWrapper),
+    blobUrl(engSource, "application/octet-stream"),
   ];
+  // tesseract.js hands errors while loading data to errorHandler and never
+  // settles createWorker, so failures and hangs are turned into a rejection here.
+  let timer: number | undefined;
+  let fail: (reason: Error) => void = () => {};
+  const failed = new Promise<never>((_, reject) => {
+    fail = reject;
+    timer = window.setTimeout(() => reject(Error("The OCR engine did not start.")), STARTUP_TIMEOUT);
+  });
+  // tesseract.js checks that corePath ends in "js" and appends a file name to
+  // langPath. Blob URLs ignore the "#" part, so it absorbs both.
+  const starting = createWorker("eng", OEM.LSTM_ONLY, {
+    workerPath: urls[1],
+    corePath: `${urls[2]}#core.js`,
+    langPath: `${urls[3]}#`,
+    cacheMethod: "none",
+    // Without a handler tesseract.js also throws each failure as an uncaught error.
+    errorHandler: (error: unknown) => fail(Error(String(error))),
+  });
   try {
-    // tesseract.js checks that corePath ends in "js" and appends a file name to
-    // langPath. Blob URLs ignore the "#" part, so it absorbs both.
-    const worker = await createWorker("eng", OEM.LSTM_ONLY, {
-      workerPath: urls[0],
-      corePath: `${urls[1]}#core.js`,
-      langPath: `${urls[2]}#`,
-      cacheMethod: "none",
-      // Failures already reject the pending call; without a handler
-      // tesseract.js would throw them a second time as uncaught errors.
-      errorHandler: () => {},
-    });
+    const worker = await Promise.race([starting, failed]);
     await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
     return worker;
+  } catch (error) {
+    // Stop a worker that starts after we gave up on it.
+    starting.then((worker) => worker.terminate(), () => {});
+    throw error;
   } finally {
+    window.clearTimeout(timer);
     urls.forEach((url) => URL.revokeObjectURL(url));
   }
 }
